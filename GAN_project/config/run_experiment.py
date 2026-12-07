@@ -92,10 +92,8 @@ def form_gan_trainer(
     train_dataset = form_dataset(train=True)
     val_dataset = form_dataset(train=False)
 
-    # for local testing
-    val_size = int(0.1 * len(val_dataset))
-    val_dataset = torch.utils.data.Subset(val_dataset, np.arange(val_size))
-    # -------
+    # Use the entire held-out 10% for validation (no further subsampling).
+    print(f'Train events: {len(train_dataset)}; validation events: {len(val_dataset)}')
     noise_dimension = 64
 
     def normal_noise_generator(n: int) -> torch.Tensor:
