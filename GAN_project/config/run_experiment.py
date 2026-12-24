@@ -11,6 +11,7 @@ import torch
 import torch.utils.data
 
 from pipeline import data
+from pipeline.sampling import DEFAULT_MIN_TRAIN_EVENTS, DEFAULT_SAMPLE_SEED
 from pipeline import logger
 from pipeline.discriminators import CaloganPhysicsDiscriminator3D
 from pipeline.evaluation import evaluate_model
@@ -57,7 +58,16 @@ def form_result_metrics() -> Metric:
             )
 
 
-def form_dataset(train: bool = False) -> torch.utils.data.Dataset:
+def sampling_options():
+    return dict(
+        min_train_events=int(os.environ.get('FHCAL_MIN_TRAIN_EVENTS', DEFAULT_MIN_TRAIN_EVENTS)),
+        events_per_group=int(os.environ['FHCAL_EVENTS_PER_GROUP'])
+            if os.environ.get('FHCAL_EVENTS_PER_GROUP') else None,
+        seed=int(os.environ.get('FHCAL_SAMPLE_SEED', DEFAULT_SAMPLE_SEED)),
+    )
+
+
+def form_datasets():
     data_filename = os.environ.get('FHCAL_DATA_FILENAME', DEFAULT_DATA_FILENAME)
     data_filepath = os.path.join(global_config.paths.data_dir_path, data_filename)
 
@@ -67,12 +77,21 @@ def form_dataset(train: bool = False) -> torch.utils.data.Dataset:
 
     # Report-19 geometry/map; combined datasets must use the same configuration.
     geometry, module_map = data.fhcal_geometry_report_19()
-    dataset = data.get_physics_dataset(
-        data_filepath, geometry=geometry,
-        module_map=module_map,
-        train=train,
+    train, val, plan = data.get_balanced_physics_datasets(
+        data_filepath, geometry=geometry, module_map=module_map, **sampling_options()
     )
-    return data.UnifiedDatasetWrapper(dataset)
+    print(f'Balanced sampling: seed={plan.seed}, groups={len(plan.groups)}, '
+          f'reference groups={plan.reference_groups}')
+    print(f'Train events: {len(train):,}; validation events: {len(val):,}')
+    print('Group (module, p, theta, phi, DX, DY): train / validation')
+    for key, n_train, n_val in zip(plan.groups, plan.train_counts, plan.val_counts):
+        print(f'  {tuple(key)}: {n_train:,} / {n_val:,}')
+    return data.UnifiedDatasetWrapper(train), data.UnifiedDatasetWrapper(val)
+
+
+def form_dataset(train: bool = False) -> torch.utils.data.Dataset:
+    train_dataset, val_dataset = form_datasets()
+    return train_dataset if train else val_dataset
 
 
 def form_gan_trainer(
@@ -89,11 +108,7 @@ def form_gan_trainer(
     metric = form_metric()
     metric_predicate = form_metric_predicate()
 
-    train_dataset = form_dataset(train=True)
-    val_dataset = form_dataset(train=False)
-
-    # Use the entire held-out 10% for validation (no further subsampling).
-    print(f'Train events: {len(train_dataset)}; validation events: {len(val_dataset)}')
+    train_dataset, val_dataset = form_datasets()
     noise_dimension = 64
 
     def normal_noise_generator(n: int) -> torch.Tensor:
@@ -184,6 +199,11 @@ def run() -> GAN:
     data_filename = os.environ.get('FHCAL_DATA_FILENAME', DEFAULT_DATA_FILENAME)
     if data_filename != DEFAULT_DATA_FILENAME:
         model_name += '_' + os.path.splitext(os.path.basename(data_filename))[0]
+    options = sampling_options()
+    quota = options['events_per_group']
+    model_name += f"_balanced{options['min_train_events']}_seed{options['seed']}"
+    if quota is not None:
+        model_name += f'_group{quota}'
     model_name = os.environ.get('FHCAL_MODEL_NAME', model_name)
     print(f'Model: {model_name}; dataset: {data_filename}; graph: {graph}; architecture: {architecture}; condition: nominal FHCal impact + initial momentum + PDG')
     gan_trainer, epoch_trainer = form_gan_trainer(model_name=model_name, n_epochs=15, architecture=architecture)

@@ -7,6 +7,7 @@ from typing import Tuple, List, Optional, Union, Any, Sequence
 
 import numpy as np
 from .impact import nominal_impact_points
+from .sampling import plan_balanced_split
 import torch
 import torch.utils.data
 import torchvision
@@ -338,13 +339,22 @@ def npz_grid_to_real_modules(energy, geometry, module_to_grid):
     return result
 
 
-def load_events(path, geometry, mapping_path=None):
+def load_events(path, geometry, mapping_path=None, event_indices=None):
     """mapping_path accepts a JSON path or an explicitly selected ID -> (r,c) dict."""
     with np.load(path, allow_pickle=False) as data:
         energy = np.asarray(data['EnergyDeposit'], dtype=np.float32)
         point = nominal_impact_points(data, geometry, len(energy))
         momentum = np.asarray(data['ParticleMomentum'], dtype=np.float32)
         pdg = np.asarray(data['ParticlePDG']).reshape(-1)
+        if momentum.shape != (len(energy), 3) or pdg.shape != (len(energy),):
+            raise ValueError('Inconsistent NPZ condition dimensions')
+        if event_indices is not None:
+            # NPZ decompresses the energy array in full; keep only the selected
+            # rows before reordering modules or moving arrays into tensors.
+            energy = energy[event_indices]
+            point = point[event_indices]
+            momentum = momentum[event_indices]
+            pdg = pdg[event_indices]
         if energy.ndim == 4:
             if mapping_path is None:
                 raise ValueError('Legacy NPZ requires module_map with verified module ID -> [row,col]')
@@ -413,8 +423,17 @@ class PhysicsDataset(torch.utils.data.Dataset):
         train_indices = np.arange(len(energy))[~val_mask]
         encoder = ConditionEncoder(values[train_indices], pdg[train_indices])
         indices = train_indices if train else val_indices
-        self.energy = energy[indices]
-        self.conditions = encoder.transform(values[indices], pdg[indices])
+        self._set_arrays(energy[indices], values[indices], pdg[indices], encoder)
+
+    @classmethod
+    def from_arrays(cls, energy, values, pdg, encoder):
+        obj = cls.__new__(cls)
+        obj._set_arrays(energy, values, pdg, encoder)
+        return obj
+
+    def _set_arrays(self, energy, values, pdg, encoder):
+        self.energy = energy
+        self.conditions = encoder.transform(values, pdg)
         self.condition_dim = 6 + len(encoder.pdg_codes)
         self.condition_state = encoder.state_dict()
         self.inverse_transform = None  # Already in original energy units.
@@ -433,3 +452,19 @@ def get_physics_dataset(path: str, train: bool = True, val_ratio: float = .1,
         raise ValueError('Verified physical geometry is required for the virtual-grid model')
     return PhysicsDataset(path, geometry, module_map=module_map,
                           train=train, val_ratio=val_ratio)
+
+
+def get_balanced_physics_datasets(path, geometry, module_map=None, *,
+                                  min_train_events=700_000, events_per_group=None,
+                                  seed=42, val_ratio=.1):
+    """Load selected train/validation rows once; normalize using train only."""
+    plan = plan_balanced_split(path, min_train_events=min_train_events,
+                               events_per_group=events_per_group, seed=seed,
+                               val_ratio=val_ratio)
+    indices = np.concatenate((plan.train_indices, plan.val_indices))
+    energy, values, pdg = load_events(path, geometry, module_map, event_indices=indices)
+    n = len(plan.train_indices)
+    encoder = ConditionEncoder(values[:n], pdg[:n])
+    train = PhysicsDataset.from_arrays(energy[:n], values[:n], pdg[:n], encoder)
+    val = PhysicsDataset.from_arrays(energy[n:], values[n:], pdg[n:], encoder)
+    return train, val, plan
