@@ -180,12 +180,12 @@ def run() -> GAN:
     if architecture not in CaloganPhysicsDiscriminator3D.ARCHITECTURES:
         choices = ', '.join(CaloganPhysicsDiscriminator3D.ARCHITECTURES)
         raise ValueError(f'Invalid FHCAL_ARCHITECTURE {architecture!r}; use {choices}.')
-    model_name = f'physics_flow_fraction_virtual25_{architecture}_allnodes'
+    model_name = f'physics_flow_fraction_virtual25_{architecture}_allnodes_impact'
     data_filename = os.environ.get('FHCAL_DATA_FILENAME', DEFAULT_DATA_FILENAME)
     if data_filename != DEFAULT_DATA_FILENAME:
         model_name += '_' + os.path.splitext(os.path.basename(data_filename))[0]
     model_name = os.environ.get('FHCAL_MODEL_NAME', model_name)
-    print(f'Model: {model_name}; dataset: {data_filename}; graph: {graph}; architecture: {architecture}')
+    print(f'Model: {model_name}; dataset: {data_filename}; graph: {graph}; architecture: {architecture}; condition: nominal FHCal impact + initial momentum + PDG')
     gan_trainer, epoch_trainer = form_gan_trainer(model_name=model_name, n_epochs=15, architecture=architecture)
     gan = None
     for epoch, gan in gan_trainer:

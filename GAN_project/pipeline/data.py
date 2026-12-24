@@ -6,6 +6,7 @@ from itertools import cycle
 from typing import Tuple, List, Optional, Union, Any, Sequence
 
 import numpy as np
+from .impact import nominal_impact_points
 import torch
 import torch.utils.data
 import torchvision
@@ -341,7 +342,7 @@ def load_events(path, geometry, mapping_path=None):
     """mapping_path accepts a JSON path or an explicitly selected ID -> (r,c) dict."""
     with np.load(path, allow_pickle=False) as data:
         energy = np.asarray(data['EnergyDeposit'], dtype=np.float32)
-        point = np.asarray(data['ParticlePoint'], dtype=np.float32)
+        point = nominal_impact_points(data, geometry, len(energy))
         momentum = np.asarray(data['ParticleMomentum'], dtype=np.float32)
         pdg = np.asarray(data['ParticlePDG']).reshape(-1)
         if energy.ndim == 4:
@@ -371,7 +372,7 @@ def load_events(path, geometry, mapping_path=None):
 
 
 class ConditionEncoder:
-    """c = standardized (x0,y0,z0,px,py,pz) + PDG one-hot.
+    """c = standardized (x_hit,y_hit,z_hit,px,py,pz) + PDG one-hot.
 
     Fit once on train; checkpoint statistics/vocabulary for validation/inference.
     """
@@ -427,7 +428,7 @@ class PhysicsDataset(torch.utils.data.Dataset):
 
 def get_physics_dataset(path: str, train: bool = True, val_ratio: float = .1,
                         geometry=None, module_map=None) -> torch.utils.data.Dataset:
-    """Physical energies [N,54,10]; conditions are standardized using train only."""
+    """Physical energies [N,54,10]; nominal impact conditions standardized on train."""
     if geometry is None:
         raise ValueError('Verified physical geometry is required for the virtual-grid model')
     return PhysicsDataset(path, geometry, module_map=module_map,
