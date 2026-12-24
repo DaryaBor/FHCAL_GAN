@@ -31,6 +31,12 @@ from pipeline.train import Stepper, WganEpochTrainer, GanTrainer
 DEFAULT_DATA_FILENAME = 'fhcal_data_muons_81619.npz'
 
 
+def get_front_face_z_cm():
+    """Optional verified FHCal front-face Z (cm) for track extrapolation."""
+    value = os.environ.get('FHCAL_FRONT_Z_CM')
+    return None if value is None or value.strip() == '' else float(value)
+
+
 def form_metric() -> Metric:
     return MetricsSequence(
         # BetaMetric(),
@@ -71,6 +77,7 @@ def form_dataset(train: bool = False) -> torch.utils.data.Dataset:
         data_filepath, geometry=geometry,
         module_map=module_map,
         train=train,
+        front_z=get_front_face_z_cm(),
     )
     return data.UnifiedDatasetWrapper(dataset)
 
@@ -180,12 +187,13 @@ def run() -> GAN:
     if architecture not in CaloganPhysicsDiscriminator3D.ARCHITECTURES:
         choices = ', '.join(CaloganPhysicsDiscriminator3D.ARCHITECTURES)
         raise ValueError(f'Invalid FHCAL_ARCHITECTURE {architecture!r}; use {choices}.')
-    model_name = f'physics_flow_fraction_virtual25_{architecture}_allnodes'
+    model_name = f'physics_flow_fraction_virtual25_{architecture}_allnodes_entrypoint'
     data_filename = os.environ.get('FHCAL_DATA_FILENAME', DEFAULT_DATA_FILENAME)
     if data_filename != DEFAULT_DATA_FILENAME:
         model_name += '_' + os.path.splitext(os.path.basename(data_filename))[0]
     model_name = os.environ.get('FHCAL_MODEL_NAME', model_name)
-    print(f'Model: {model_name}; dataset: {data_filename}; graph: {graph}; architecture: {architecture}')
+    print(f'Model: {model_name}; dataset: {data_filename}; graph: {graph}; architecture: {architecture}; condition: FHCal entry XYZ + momentum + PDG')
+    print(f'Front-face Z fallback (cm): {os.environ.get("FHCAL_FRONT_Z_CM", "not set; NPZ entry point required")}')
     gan_trainer, epoch_trainer = form_gan_trainer(model_name=model_name, n_epochs=15, architecture=architecture)
     gan = None
     for epoch, gan in gan_trainer:

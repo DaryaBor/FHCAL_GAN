@@ -337,13 +337,56 @@ def npz_grid_to_real_modules(energy, geometry, module_to_grid):
     return result
 
 
-def load_events(path, geometry, mapping_path=None):
+def resolve_entry_points(data, point, momentum, *, front_z=None):
+    """Return XYZ points where the straight primary track enters FHCal.
+
+    Prefer measured per-event entry coordinates if available. Otherwise,
+    extrapolate ParticlePoint along ParticleMomentum to a *verified* front
+    plane supplied explicitly via FHCAL_FRONT_Z_CM. All coordinates must
+    share the same global frame and units (cm).
+    """
+    point_keys = ('ParticleEntryPoint', 'FHCalEntryPoint', 'EntryPoint')
+    available = [key for key in point_keys if key in data.files]
+    if available:
+        entry = np.asarray(data[available[0]], dtype=np.float32)
+        if entry.shape != point.shape or not np.isfinite(entry).all():
+            raise ValueError(f'{available[0]} must be a finite [N,3] array')
+        return entry
+
+    if front_z is None:
+        raise ValueError(
+            'No per-event FHCal entry point in NPZ. Set FHCAL_FRONT_Z_CM '
+            'to the verified global Z of the upstream FHCal front face '
+            '(not the module-center Z) to extrapolate from ParticlePoint '
+            'and ParticleMomentum, or add ParticleEntryPoint [N,3] to NPZ.'
+        )
+
+    z = float(front_z)
+    if not math.isfinite(z):
+        raise ValueError('FHCAL_FRONT_Z_CM must be finite')
+    pz = momentum[:, 2]
+    if np.any(~np.isfinite(momentum)) or np.any(np.abs(pz) < 1e-8):
+        raise ValueError('Cannot extrapolate tracks with zero/invalid Pz')
+    parameter = (z - point[:, 2]) / pz
+    if np.any(~np.isfinite(parameter)) or np.any(parameter < 0):
+        raise ValueError(
+            'Some primary tracks do not intersect the front plane along '
+            'their forward momentum; check FHCAL_FRONT_Z_CM and coordinates.'
+        )
+    entry = point.astype(np.float64) + parameter[:, None] * momentum.astype(np.float64)
+    if not np.isfinite(entry).all():
+        raise ValueError('Calculated entry points are nonfinite')
+    return entry.astype(np.float32)
+
+
+def load_events(path, geometry, mapping_path=None, *, front_z=None):
     """mapping_path accepts a JSON path or an explicitly selected ID -> (r,c) dict."""
     with np.load(path, allow_pickle=False) as data:
         energy = np.asarray(data['EnergyDeposit'], dtype=np.float32)
         point = np.asarray(data['ParticlePoint'], dtype=np.float32)
         momentum = np.asarray(data['ParticleMomentum'], dtype=np.float32)
         pdg = np.asarray(data['ParticlePDG']).reshape(-1)
+        entry_point = resolve_entry_points(data, point, momentum, front_z=front_z)
         if energy.ndim == 4:
             if mapping_path is None:
                 raise ValueError('Legacy NPZ requires module_map with verified module ID -> [row,col]')
@@ -367,11 +410,11 @@ def load_events(path, geometry, mapping_path=None):
         raise ValueError('Invalid energy/condition values')
     if np.any(energy[:, geometry.layer_mask.numpy() == 0] != 0):
         raise ValueError('Nonzero energy in absent layers: verify fSectVec and NPZ')
-    return torch.from_numpy(energy), torch.from_numpy(np.concatenate((point, momentum), 1)), torch.from_numpy(pdg.astype(np.int64))
+    return torch.from_numpy(energy), torch.from_numpy(np.concatenate((entry_point, momentum), 1)), torch.from_numpy(pdg.astype(np.int64))
 
 
 class ConditionEncoder:
-    """c = standardized (x0,y0,z0,px,py,pz) + PDG one-hot.
+    """c = standardized (x_entry,y_entry,z_entry,px,py,pz) + PDG one-hot.
 
     Fit once on train; checkpoint statistics/vocabulary for validation/inference.
     """
@@ -399,8 +442,8 @@ class ConditionEncoder:
 
 class PhysicsDataset(torch.utils.data.Dataset):
     """Same (x,y) dataset contract as PhysicsDataset, with physical energies."""
-    def __init__(self, path, geometry, module_map=None, train=True, val_ratio=.1):
-        energy, values, pdg = load_events(path, geometry, module_map)
+    def __init__(self, path, geometry, module_map=None, train=True, val_ratio=.1, front_z=None):
+        energy, values, pdg = load_events(path, geometry, module_map, front_z=front_z)
         if len(energy) < 2 or not 0 < val_ratio < 1:
             raise ValueError('Need at least two events and 0 < val_ratio < 1')
         # Preserve the existing PhysicsDataset split without modifying global RNG.
